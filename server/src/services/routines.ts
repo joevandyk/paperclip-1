@@ -1815,6 +1815,8 @@ export function routineService(
       if (input.trigger?.kind === "schedule" && input.nextRunAtOverride === undefined) {
         await notifyDeliveryWork(executor, DELIVERY_QUEUES.routineSchedules);
       }
+      await executor.select({ id: routines.id }).from(routines)
+        .where(eq(routines.id, input.routine.id)).for("key share");
       const triggerId = input.trigger
         ? await executor.select({ id: routineTriggers.id }).from(routineTriggers)
           .where(eq(routineTriggers.id, input.trigger.id)).for("key share").then((rows) => rows[0]?.id ?? null)

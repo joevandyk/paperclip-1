@@ -435,6 +435,35 @@ describeEmbeddedPostgres("routine dispatch on a bounded connection pool", () => 
     }
   }, 30_000);
 
+  it("records the run while a trigger deletion holds the routine lock", async () => {
+    // deleteTrigger locks the routine, then deletes the trigger. Recording the
+    // run must take the same order, or Postgres aborts one of them as a deadlock.
+    let triggerId: string | null = null;
+    let deletion: Promise<unknown> | null = null;
+    const f = await seedFixture({
+      maxConnections: 1,
+      wakeup: async ({ db, agentId, issueId }) => {
+        let lockHeld!: () => void;
+        const held = new Promise<void>((resolve) => { lockHeld = resolve; });
+        deletion = adminDb.transaction(async (tx) => {
+          await tx.execute(sql`select id from ${routines} where ${routines.id} = ${f.routine.id} for update`);
+          lockHeld();
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          await tx.delete(routineTriggers).where(eq(routineTriggers.id, triggerId!));
+        });
+        await held;
+        return linkQueuedRun({ db, companyId: f.companyId, agentId, issueId });
+      },
+    });
+    const { trigger } = await createWebhookTrigger(f, "none");
+    triggerId = trigger.id;
+
+    const run = await settled(f.svc.firePublicTrigger(trigger.publicId!, { payload: {} }));
+    await settled(deletion!);
+
+    expect(run).toMatchObject({ status: "issue_created", source: "webhook", triggerId: null });
+  }, 30_000);
+
   it("records the run when its trigger is deleted while the wakeup is queued", async () => {
     let triggerId: string | null = null;
     const f = await seedFixture({
