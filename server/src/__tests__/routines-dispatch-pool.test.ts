@@ -249,6 +249,22 @@ describeEmbeddedPostgres("routine dispatch on a bounded connection pool", () => 
     expect(await f.routineIssues()).toHaveLength(1);
   }, 30_000);
 
+  it("enqueues concurrent signed deliveries for one always_enqueue routine that outnumber the pool", async () => {
+    const f = await seedFixture({ maxConnections: 2 });
+    await adminDb.update(routines).set({ concurrencyPolicy: "always_enqueue" }).where(eq(routines.id, f.routine.id));
+    const { trigger, secretMaterial } = await createWebhookTrigger(f, "bearer");
+
+    const runs = await settled(Promise.all(
+      Array.from({ length: 6 }, (_, delivery) => f.svc.firePublicTrigger(trigger.publicId!, {
+        authorizationHeader: `Bearer ${secretMaterial!.webhookSecret}`,
+        payload: { delivery },
+      })),
+    ));
+
+    expect(runs.map((run) => ("status" in run ? run.status : null))).toEqual(Array(6).fill("issue_created"));
+    expect(await f.routineIssues()).toHaveLength(6);
+  }, 30_000);
+
   it("dispatches as many distinct routines at once as the pool has connections", async () => {
     const f = await seedFixture({ maxConnections: 2 });
     const others = [
